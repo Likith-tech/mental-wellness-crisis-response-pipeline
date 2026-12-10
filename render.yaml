@@ -1,0 +1,17 @@
+# Render free-tier deploy for the SOP Pipeline web UI.
+# Push this repo to GitHub, then in Render: New -> Web Service -> pick the
+# repo. Render reads this file and fills in the settings below.
+services:
+  - type: web
+    name: sop-pipeline-web-ui
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0
+      # Optional: set SOP_LLM_API_KEY only if you want the OpenAI provider.
+      # Leave it unset and the app runs fully offline in mock mode.
+      # - key: SOP_LLM_API_KEY
+      #   sync: false

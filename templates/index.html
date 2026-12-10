@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOP Pipeline — Mental Wellness Crisis Response SOP</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0 auto;
+         max-width: 960px; padding: 20px; line-height: 1.5; }
+  h1 { font-size: 1.5rem; margin-bottom: 0; }
+  h2 { font-size: 1.15rem; margin-top: 28px; border-bottom: 1px solid #888; padding-bottom: 4px; }
+  .sub { color: #666; margin-top: 4px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+  button, select { padding: 8px 14px; font-size: 1rem; cursor: pointer; }
+  button.primary { background: #1f3864; color: #fff; border: none; border-radius: 4px; }
+  button:disabled { opacity: .5; cursor: wait; }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+  th, td { border: 1px solid #aaa; padding: 6px 8px; text-align: left; font-size: .95rem; }
+  th { background: #1f3864; color: #fff; }
+  .pass { color: #0a7a0a; font-weight: bold; }
+  .fail { color: #b00020; font-weight: bold; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 12px; font-weight: bold; }
+  .badge.ok { background: #d9f2d9; color: #0a5c0a; }
+  .badge.blocked { background: #fbdcdc; color: #8a0000; }
+  pre { background: #f4f4f4; color: #111; padding: 12px; overflow: auto;
+        max-height: 420px; font-size: .85rem; border-radius: 4px; }
+  @media (prefers-color-scheme: dark) { pre { background: #222; color: #eee; } }
+  .note { font-size: .9rem; color: #666; }
+  #log { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>SOP Pipeline</h1>
+<p class="sub">Engineering College Mental Wellness Crisis Response SOP &mdash; manual (PDFs) &rarr; structured, audited chapter JSON. Mock provider by default; no API key needed.</p>
+
+<h2>Run the pipeline</h2>
+<div class="row">
+  <label>Mode
+    <select id="mode">
+      <option value="both" selected>both (generate + audit)</option>
+      <option value="generate">generate only</option>
+      <option value="audit">audit only</option>
+    </select>
+  </label>
+  <label>Chapter
+    <select id="chapter">
+      <option value="">all chapters</option>
+      <option>CH-01</option><option>CH-02</option><option>CH-03</option>
+      <option>CH-04</option><option>CH-05</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="resume"> resume</label>
+  <label><input type="checkbox" id="force"> force</label>
+  <button class="primary" id="runBtn" onclick="runPipeline()">Run pipeline</button>
+  <button onclick="refresh()">Refresh status</button>
+</div>
+<div id="runMsg" class="note"></div>
+
+<h2>Status</h2>
+<div id="pub"></div>
+<table>
+  <thead><tr><th>Chapter</th><th>Title</th><th>Generated</th><th>Audit</th><th>Score</th><th></th></tr></thead>
+  <tbody id="chapters"><tr><td colspan="6">Loading&hellip;</td></tr></tbody>
+</table>
+
+<h2>Chapter detail</h2>
+<div class="row">
+  <select id="detailChapter">
+    <option>CH-01</option><option>CH-02</option><option>CH-03</option>
+    <option>CH-04</option><option>CH-05</option>
+  </select>
+  <button onclick="showChapter()">View chapter JSON</button>
+  <button onclick="showEvidence()">View evidence (RAG)</button>
+</div>
+<pre id="detail">Pick a chapter and press a button.</pre>
+
+<script>
+async function refresh() {
+  const res = await fetch('/api/status');
+  const data = await res.json();
+  const pub = data.publication;
+  document.getElementById('pub').innerHTML = pub
+    ? 'Publication: <span class="badge ' + (pub.publishable ? 'ok' : 'blocked') + '">' +
+      (pub.publishable ? 'ALLOWED' : 'BLOCKED') + '</span> aggregate ' + pub.aggregate +
+      ' &mdash; ' + pub.reasons.join('; ')
+    : 'Publication: not run yet.';
+  document.getElementById('chapters').innerHTML = data.chapters.map(c =>
+    '<tr><td>' + c.chapter_id + '</td><td>' + c.title + '</td><td>' +
+    (c.generated ? 'yes' : 'no') + '</td><td>' +
+    (c.audit ? (c.audit.passed ? '<span class="pass">PASS</span>' : '<span class="fail">FAIL</span>') : '&mdash;') +
+    '</td><td>' + (c.score ? c.score.aggregate : '&mdash;') + '</td>' +
+    '<td><button onclick="document.getElementById(\'detailChapter\').value=\'' + c.chapter_id +
+    '\';showChapter()">view</button></td></tr>').join('');
+}
+async function runPipeline() {
+  const btn = document.getElementById('runBtn');
+  btn.disabled = true;
+  document.getElementById('runMsg').textContent = 'Running…';
+  const body = {
+    mode: document.getElementById('mode').value,
+    chapter: document.getElementById('chapter').value || null,
+    resume: document.getElementById('resume').checked,
+    force: document.getElementById('force').checked,
+    provider: 'mock'
+  };
+  const res = await fetch('/api/run', {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const data = await res.json();
+  document.getElementById('runMsg').textContent =
+    'Run ' + (data.run_id || '') + ' finished, exit code ' + data.exit_code +
+    '. Publication: ' + (data.publication && data.publication.publishable ? 'ALLOWED' : 'BLOCKED') + '.';
+  btn.disabled = false;
+  refresh();
+}
+async function showChapter() {
+  const id = document.getElementById('detailChapter').value;
+  const res = await fetch('/api/chapter/' + id);
+  const data = await res.json();
+  document.getElementById('detail').textContent = JSON.stringify(data, null, 2);
+}
+async function showEvidence() {
+  const id = document.getElementById('detailChapter').value;
+  const res = await fetch('/api/evidence/' + id);
+  const data = await res.json();
+  document.getElementById('detail').textContent = JSON.stringify(data, null, 2);
+}
+refresh();
+</script>
+</body>
+</html>

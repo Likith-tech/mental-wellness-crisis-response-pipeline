@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Generated outputs (regenerable: run the pipeline)
+out/
+checkpoints/
+
+# Local tooling / OS
+.DS_Store
+*.log

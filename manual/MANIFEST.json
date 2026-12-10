@@ -1,0 +1,55 @@
+{
+  "sop_title": "Engineering College Mental Wellness Crisis Response SOP",
+  "version": "1.0.0",
+  "date": "10 December 2026",
+  "order": [
+    {
+      "chapter_id": "CH-01",
+      "title": "Scope, Definitions and Emergency Sequencing Rule",
+      "file": "CH-01-scope-definitions-emergency-sequencing.pdf",
+      "objective": "Define what this SOP covers, who must follow it, the key terms used in every later chapter, and the binding emergency sequence that no later chapter may contradict.",
+      "sha256": "0dd0e1440455f5571d739d45319e16c1af30202edf97f8a6c9f0b77bd6949029",
+      "role": "chapter"
+    },
+    {
+      "chapter_id": "CH-02",
+      "title": "Identification and Triage",
+      "file": "CH-02-identification-and-triage.pdf",
+      "objective": "Recognise the signs of a mental-health crisis and classify the situation consistently into LOW, MODERATE, HIGH or CRISIS, so that the response in Chapter 03 matches the level of risk.",
+      "sha256": "c386f3fdd28eb98cd3f2c70bbc9bfe02bcfaad7996a400af7a20512b589f2fea",
+      "role": "chapter"
+    },
+    {
+      "chapter_id": "CH-03",
+      "title": "Immediate Response and Escalation",
+      "file": "CH-03-immediate-response-and-escalation.pdf",
+      "objective": "Give the minute-by-minute response for each risk level, the escalation timelines, and the helplines to use, following the emergency sequencing rule from Chapter 01 exactly.",
+      "sha256": "ab323aefe6c3f6b412a9179862a877d8ce4095ef1321328638fa140930cd5ad8",
+      "role": "chapter"
+    },
+    {
+      "chapter_id": "CH-04",
+      "title": "Roles, Communication and Documentation",
+      "file": "CH-04-roles-communication-documentation.pdf",
+      "objective": "State who does what in a crisis response, how to communicate with the student and with others, and what to record, so that nothing depends on one person's memory.",
+      "sha256": "4f99a702474d7c55c818d93bb0fc9fed566588353ca6f097bcc681efd1c262a8",
+      "role": "chapter"
+    },
+    {
+      "chapter_id": "CH-05",
+      "title": "Aftercare, Review and Improvement",
+      "file": "CH-05-aftercare-review-improvement.pdf",
+      "objective": "Make sure the student is followed up after the crisis, the response is reviewed honestly, and the SOP itself is kept current, so the same failure is not repeated.",
+      "sha256": "5ab9b5ed446d78930066c58bca71bae42c8baf82310dc3d2eedc20bdaaa0c6bd",
+      "role": "chapter"
+    },
+    {
+      "chapter_id": "APPENDIX-A",
+      "title": "SOP Chapter JSON Schema",
+      "file": "APPENDIX-A-schema.pdf",
+      "objective": "Machine-readable chapter schema (safety-critical appendix).",
+      "sha256": "e74dd046b8b4e3fa7c29f973bb93630404b18c97ee3980059d73db57c1e11122",
+      "role": "appendix"
+    }
+  ]
+}
