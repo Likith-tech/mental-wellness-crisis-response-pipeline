@@ -9,7 +9,14 @@ venv/
 # Generated outputs (regenerable: run the pipeline)
 out/
 checkpoints/
+runs/
+
+# Submission ZIP built by scripts/make_submission_zip.sh (regenerable)
+sop-pipeline-submission.zip
 
 # Local tooling / OS
 .DS_Store
 *.log
+
+# Generated submission artefact (regenerable: scripts/make_submission_zip.sh)
+sop-pipeline-submission.zip

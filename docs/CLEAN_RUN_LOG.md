@@ -225,3 +225,140 @@ The server was stopped afterwards; no process was left running.
   story in ~7 seconds so the video can be recorded from it.
 - **No form was filled and no GitHub repo was created.** Those steps
   belong to the candidate.
+
+## 11. Upgrade verification — fresh copy, 10 Dec 2026 (afternoon)
+
+After the upgrade (run history + Section 3D metrics, run compare,
+manual validation, live fault-injection demo, upgraded web UI, CI,
+submission-ZIP helper), the whole project was verified again from a
+**fresh copy** — a clean checkout-equivalent folder at `/tmp/fresh-copy`
+(tar copy excluding `.venv`, `out/`, `checkpoints/`, `runs/`, `.git`,
+`__pycache__`), a brand-new venv, and pinned installs only.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Observed: Python 3.12.3; Flask 3.1.3, gunicorn 27.0.1, pypdf 7.3.1,
+reportlab 5.1.3 — the pinned versions, nothing else.
+
+```bash
+.venv/bin/python scripts/build_manual.py
+PYTHONPATH=src .venv/bin/python -m sop_pipeline --mode validate
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests
+PYTHONPATH=src .venv/bin/python -m sop_pipeline --mode both
+PYTHONPATH=src .venv/bin/python -m sop_pipeline --mode both --chapter CH-03 --force
+PYTHONPATH=src .venv/bin/python -m sop_pipeline --mode both --resume
+PYTHONPATH=src .venv/bin/python -m sop_pipeline --mode metrics
+PYTHONPATH=src .venv/bin/python -m sop_pipeline --mode faults
+PYTHONPATH=src .venv/bin/python -m sop_pipeline --mode fault --fault-id 05
+PYTHONPATH=src .venv/bin/python -m sop_pipeline --mode compare --run-a <id> --run-b <id>
+bash scripts/make_submission_zip.sh
+```
+
+Observed (real output, 10 Dec 2026 ~15:34 IST):
+
+- Manual build: `manual version 1.0.0, 5 chapters + appendix`.
+- Validate: `manual validation: PASSED`, exit 0 (20/20 checks).
+- Tests: `Ran 111 tests in 6.486s — OK` (63 original + 48 new;
+  the 5 new CLI fault tests were added after the bug below was found).
+- Full mock pipeline: all 5 chapters PASSED, score 100.0,
+  `publication: ALLOWED (aggregate 100.0)`, exit 0.
+- Targeted repair CH-03: PASSED, publication ALLOWED.
+- Resume: 5 chapters `already PASSED with matching input hash`.
+- Metrics (3 recorded runs): `Publication rate: 3/3 (100.0%)`;
+  per chapter 0 failed, avg score 100.0; `CH-03: repairs: 1 attempted,
+  1 fixed`; prompt version 1.0.0: 0 failures / 3 runs; provider
+  mock/mock-deterministic-v1: 0 failures / 3 runs; source versions
+  listed for all 13 corpus documents.
+- Fault modes: `--mode faults` lists 13 scenarios (26 lines);
+  `--mode fault --fault-id 05` → `result: PASS`, exit 0;
+  `--mode fault --fault-id 99` → exit 1 (unknown fault).
+- Compare: `Publication: True -> True`, `Aggregate: 100.0 -> 100.0
+  (delta 0.0)`, per-chapter lines with status changes marked.
+- Submission ZIP: 91 files, `sop-pipeline-submission.zip` (424,475
+  bytes); prints the repo commits page (no local git checkout in the
+  fresh copy) and the GitHub archive URL.
+
+```bash
+rm -f runs/*.json
+time bash scripts/demo.sh
+```
+
+Observed: `real 0m12.550s`. All 11 steps pass: manual build,
+validate, 111-test suite, full pipeline (all PASSED 100.0,
+publication ALLOWED), CH-03 targeted repair, resume (5 × already
+PASSED), metrics (3 runs, 100.0% publication, CH-03 repair 1/1),
+live fault 05 via the CLI (PASS), compare of the first two recorded
+runs, generation-only + audit-only modes, and the web smoke test
+(real HTTP).
+
+Web UI smoke test (fresh copy, real HTTP requests, server started
+with `.venv/bin/python app.py` and stopped afterwards):
+
+```bash
+curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/
+curl -s http://127.0.0.1:5000/api/status
+curl -s http://127.0.0.1:5000/api/runs
+curl -s http://127.0.0.1:5000/api/metrics
+curl -s http://127.0.0.1:5000/api/faults
+curl -s -X POST http://127.0.0.1:5000/api/fault -H 'Content-Type: application/json' -d '{"fault_id":"13"}'
+curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/download/chapter/CH-03
+curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/download/report
+curl -s "http://127.0.0.1:5000/api/compare?run_a=<id>&run_b=<id>"
+```
+
+Observed: home 200; status: 5 chapters, publication True; runs: 5
+recorded; metrics: total_runs 5, publication_rate 0.8 (the history
+includes generate-only runs, which are not publishable — honest
+data); faults: 13 scenarios; fault 13 live: passed True
+(`publication BLOCKED; exit=2; failed_chapters includes CH-02`);
+download chapter 200; download report 200; compare: 2 chapters,
+delta 100.0 (the two compared runs were the generate-only and
+audit-only CH-02 runs). No server process was left running (port
+5000 closed afterwards).
+
+### Bug found by this verification — and fixed
+
+The first fresh-copy run exposed a real gap: `--mode faults` and
+`--mode fault` were documented in the README and manuals and wired
+into the web UI, but **never added to the CLI's argparse choices** —
+the command failed with `invalid choice: 'faults'`. The fault demo
+module (`faults.py`) and its tests passed, but no CLI test exercised
+the modes, so nothing had caught it. Fixed the same day:
+`--mode faults` / `--mode fault --fault-id NN` are now real CLI
+modes (`src/sop_pipeline/cli.py`, handlers `_mode_faults` /
+`_mode_fault`, exit 0 on PASS, 2 on FAIL, 1 on unknown/missing id),
+and 5 new tests in `tests/test_cli.py` cover them (list, live
+scenario 05, live scenario 08, unknown id, missing id). The suite
+went from 106 to 111 tests; the second fresh-copy run above is the
+one that verified the fix.
+
+### Constraints re-checked at the end of the upgrade
+
+- Manual PDFs untouched: SHA-256 of all 6 files in
+  `manual/MANIFEST.json` still matches — `PDFs checked: 6 | hash
+  mismatches: NONE`.
+- Form-answer word counts unchanged: 3A = 248 words (limit 250),
+  3B = 245 (limit 250), 3C = 193 (limit 200) — answer paragraphs
+  only, counted in the main project after the upgrade.
+- Grading behaviour unchanged: a clean mock run in the main project
+  still gives all 5 chapters PASSED at 100.0, publication ALLOWED,
+  exit 0.
+- Tests no longer pollute the project's `runs/` directory:
+  `tests/test_web.py` now sets `SOP_RUNS_DIR` to its temp folder
+  (one-line fix); after the full suite, `runs/` holds 0 files.
+
+### What was NOT verified in this upgrade
+
+- **CI was not executed.** `.github/workflows/ci.yml` is written to
+  run on push (Python 3.12, pinned installs, rebuild manual, full
+  test suite, full mock pipeline, `--mode validate`, fail unless
+  publication is ALLOWED), but there is no GitHub Actions runner on
+  this machine and no push was made — the workflow will first run
+  when the code is pushed. Its YAML syntax was checked by eye
+  (pyyaml is not installed locally); every step in it mirrors a
+  command that was run and verified by hand in this log.
+- **No live LLM run, no demo video, no form submission** — same as
+  §"What was NOT run" above; unchanged by this upgrade.

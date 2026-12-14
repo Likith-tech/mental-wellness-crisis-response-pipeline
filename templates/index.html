@@ -10,11 +10,13 @@
          max-width: 960px; padding: 20px; line-height: 1.5; }
   h1 { font-size: 1.5rem; margin-bottom: 0; }
   h2 { font-size: 1.15rem; margin-top: 28px; border-bottom: 1px solid #888; padding-bottom: 4px; }
+  h3 { font-size: 1rem; margin: 16px 0 6px; }
   .sub { color: #666; margin-top: 4px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
-  button, select { padding: 8px 14px; font-size: 1rem; cursor: pointer; }
+  button, select, input { padding: 8px 14px; font-size: 1rem; cursor: pointer; }
   button.primary { background: #1f3864; color: #fff; border: none; border-radius: 4px; }
   button:disabled { opacity: .5; cursor: wait; }
+  button.fault { font-size: .9rem; padding: 6px 10px; text-align: left; }
   table { border-collapse: collapse; width: 100%; margin-top: 8px; }
   th, td { border: 1px solid #aaa; padding: 6px 8px; text-align: left; font-size: .95rem; }
   th { background: #1f3864; color: #fff; }
@@ -28,6 +30,18 @@
   @media (prefers-color-scheme: dark) { pre { background: #222; color: #eee; } }
   .note { font-size: .9rem; color: #666; }
   #log { white-space: pre-wrap; }
+  .bar-wrap { background: #ddd; border-radius: 4px; height: 14px; overflow: hidden; }
+  .bar { height: 14px; background: #1f3864; }
+  .bar.full { background: #0a7a0a; }
+  .bar.zero { background: #b00020; }
+  .bar.part { background: #b7791f; }
+  .param { display: grid; grid-template-columns: 210px 60px 1fr 50px; gap: 8px;
+           align-items: center; margin: 4px 0; font-size: .92rem; }
+  .ev { border: 1px solid #aaa; border-radius: 4px; padding: 8px 10px; margin: 6px 0; }
+  .ev .meta { font-size: .88rem; color: #555; }
+  .fault-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 8px; }
+  .fault-card { border: 1px solid #aaa; border-radius: 4px; padding: 8px 10px; }
+  .fault-card .result { font-size: .9rem; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -72,8 +86,31 @@
   </select>
   <button onclick="showChapter()">View chapter JSON</button>
   <button onclick="showEvidence()">View evidence (RAG)</button>
+  <button onclick="downloadChapter()">Download chapter JSON</button>
+  <button onclick="downloadReport()">Download run report</button>
 </div>
+<h3>Rubric scores</h3>
+<div id="scores"><span class="note">Pick a chapter and press &ldquo;View chapter JSON&rdquo;.</span></div>
+<h3>Evidence (with provenance)</h3>
+<div id="evidence"><span class="note">Press &ldquo;View evidence (RAG)&rdquo; to see the retrieved sources.</span></div>
+<h3>Raw chapter JSON</h3>
 <pre id="detail">Pick a chapter and press a button.</pre>
+
+<h2>Fault-injection demo</h2>
+<p class="note">Each button runs one of the 13 fault scenarios from the assessment live, against the real pipeline code, in a temporary folder. A fault being <b>detected</b> (chapter FAILED, publication blocked, text quarantined) is a pass for the demo.</p>
+<div class="fault-grid" id="faults"><span class="note">Loading fault scenarios&hellip;</span></div>
+
+<h2>Run history &amp; metrics</h2>
+<div class="row">
+  <button onclick="showRuns()">Show run history</button>
+  <button onclick="showMetrics()">Show metrics (Section 3D)</button>
+  <label>Compare
+    <input id="cmpA" size="14" placeholder="run id A">
+    <input id="cmpB" size="14" placeholder="run id B">
+  </label>
+  <button onclick="showCompare()">Compare runs</button>
+</div>
+<pre id="history">Press a button to see run history, metrics, or a comparison.</pre>
 
 <script>
 async function refresh() {
@@ -113,19 +150,101 @@ async function runPipeline() {
   btn.disabled = false;
   refresh();
 }
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function renderScores(score) {
+  if (!score || !score.parameters) {
+    document.getElementById('scores').innerHTML = '<span class="note">No scores yet — run the pipeline first.</span>';
+    return;
+  }
+  const rows = Object.entries(score.parameters).map(([name, p]) => {
+    const cls = p.score >= 100 ? 'full' : (p.score <= 0 ? 'zero' : 'part');
+    return '<div class="param"><span>' + esc(name) + '</span><span>weight ' + p.weight +
+      '</span><div class="bar-wrap"><div class="bar ' + cls + '" style="width:' + p.score + '%"></div></div>' +
+      '<span>' + p.score + '</span></div>';
+  }).join('');
+  document.getElementById('scores').innerHTML = rows +
+    '<p class="note">Aggregate: <b>' + score.aggregate + '</b> &mdash; passed: ' + score.passed +
+    (score.hard_fails && score.hard_fails.length ? ' &mdash; hard fails: ' + esc(score.hard_fails.join('; ')) : '') + '</p>';
+}
 async function showChapter() {
   const id = document.getElementById('detailChapter').value;
   const res = await fetch('/api/chapter/' + id);
   const data = await res.json();
   document.getElementById('detail').textContent = JSON.stringify(data, null, 2);
+  renderScores(data.score);
 }
 async function showEvidence() {
   const id = document.getElementById('detailChapter').value;
   const res = await fetch('/api/evidence/' + id);
   const data = await res.json();
   document.getElementById('detail').textContent = JSON.stringify(data, null, 2);
+  const box = document.getElementById('evidence');
+  if (!data.evidence || !data.evidence.length) {
+    box.innerHTML = '<span class="note">No evidence — retrieval abstained for this chapter.</span>';
+    return;
+  }
+  box.innerHTML = data.evidence.map(e =>
+    '<div class="ev"><b>' + esc(e.source_id) + '</b> — ' + esc(e.title || '') +
+    '<div class="meta">Provision: ' + esc(e.provision || '') + ' &middot; Date: ' + esc(e.date || '') +
+    ' &middot; Section: ' + esc(e.section || '') + ' &middot; Score: ' + (e.score !== undefined ? e.score.toFixed(3) : '') + '</div>' +
+    '<div>' + esc(e.claim || '') + '</div>' +
+    (e.url ? '<div class="meta"><a href="' + esc(e.url) + '" target="_blank" rel="noopener">' + esc(e.url) + '</a></div>' : '') +
+    '</div>').join('') +
+    (data.quarantined && data.quarantined.length
+      ? '<p class="note">Quarantined (injected text, never cited): ' + data.quarantined.length + ' document(s).</p>' : '');
+}
+function downloadChapter() {
+  const id = document.getElementById('detailChapter').value;
+  window.location = '/api/download/chapter/' + id;
+}
+function downloadReport() { window.location = '/api/download/report'; }
+async function loadFaults() {
+  const res = await fetch('/api/faults');
+  const data = await res.json();
+  document.getElementById('faults').innerHTML = data.faults.map(f =>
+    '<div class="fault-card"><b>' + f.id + '. ' + esc(f.name) + '</b>' +
+    '<div class="note">' + esc(f.expected) + '</div>' +
+    '<button class="fault" id="fault-' + f.id + '" onclick="runFault(\'' + f.id + '\')">Run live</button>' +
+    '<div class="result" id="fault-result-' + f.id + '"></div></div>').join('');
+}
+async function runFault(id) {
+  const btn = document.getElementById('fault-' + id);
+  const out = document.getElementById('fault-result-' + id);
+  btn.disabled = true; out.textContent = 'Running…';
+  const res = await fetch('/api/fault', {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({fault_id: id})});
+  const data = await res.json();
+  out.innerHTML = '<span class="' + (data.passed ? 'pass' : 'fail') + '">' +
+    (data.passed ? 'DETECTED ✓' : 'NOT DETECTED ✗') + '</span><br>' +
+    esc(data.actual || '') + '<br><span class="note">' + esc(data.detail || '') + '</span>';
+  btn.disabled = false;
+}
+async function showRuns() {
+  const res = await fetch('/api/runs');
+  const data = await res.json();
+  const box = document.getElementById('history');
+  if (!data.runs.length) { box.textContent = 'No runs recorded yet.'; return; }
+  box.textContent = data.runs.map(r =>
+    r.run_id + ' | ' + r.timestamp + ' | mode=' + r.mode + ' | ' + r.provider + '/' + r.model +
+    ' | publication ' + (r.publication.publishable ? 'ALLOWED' : 'BLOCKED') +
+    ' (aggregate ' + r.publication.aggregate + ') | exit ' + r.exit_code).join('\n');
+}
+async function showMetrics() {
+  const res = await fetch('/api/metrics');
+  const data = await res.json();
+  document.getElementById('history').textContent = JSON.stringify(data, null, 2);
+}
+async function showCompare() {
+  const a = document.getElementById('cmpA').value.trim();
+  const b = document.getElementById('cmpB').value.trim();
+  const box = document.getElementById('history');
+  if (!a || !b) { box.textContent = 'Enter two run ids first (see run history).'; return; }
+  const res = await fetch('/api/compare?run_a=' + encodeURIComponent(a) + '&run_b=' + encodeURIComponent(b));
+  const data = await res.json();
+  box.textContent = JSON.stringify(data, null, 2);
 }
 refresh();
+loadFaults();
 </script>
 </body>
 </html>

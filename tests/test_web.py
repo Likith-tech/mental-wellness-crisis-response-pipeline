@@ -21,6 +21,9 @@ class TestWeb(unittest.TestCase):
         os.environ["SOP_CHECKPOINT_DIR"] = str(tmp / "checkpoints")
         os.environ["SOP_CORPUS_DIR"] = str(ROOT / "rag_corpus")
         os.environ["SOP_SCHEMA_PATH"] = str(ROOT / "schema" / "sop_chapter.schema.json")
+        # Run history must stay in the temp folder too, or API runs in
+        # these tests would pollute the project's runs/ directory.
+        os.environ["SOP_RUNS_DIR"] = str(tmp / "runs")
         sys.path.insert(0, str(ROOT))
         import app as webapp
         cls.client = webapp.app.test_client()

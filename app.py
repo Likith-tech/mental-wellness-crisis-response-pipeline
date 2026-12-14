@@ -7,6 +7,14 @@ Wraps the SAME pipeline code as the CLI — no duplicated logic. Pages:
   /api/chapter/<id>  chapter JSON
   /api/evidence/<id> live RAG evidence for one chapter (scores, provenance)
   /api/publication   publication gate result
+  /api/runs          run-history records (newest first)
+  /api/runs/<id>     one run record
+  /api/metrics       Section 3D metrics over the run records
+  /api/compare       GET ?run_a=<id>&run_b=<id> -> per-chapter score deltas
+  /api/faults        the 13 fault-injection scenarios
+  /api/fault         POST {fault_id} -> run one fault scenario live
+  /api/download/chapter/<id>  chapter JSON as a file download
+  /api/download/report         run_report.json as a file download
 
 Paths come from SOP_* env vars so tests and deploys can point the app at
 any manual/output folders. Defaults are the project-root folders.
@@ -20,14 +28,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_file
 
+from sop_pipeline.faults import FAULTS, run_fault
 from sop_pipeline.generate import GenerateAgent
 from sop_pipeline.ingest import ingest_chapter, list_chapters
+from sop_pipeline.metrics import compare_runs, summarize
 from sop_pipeline.parse import parse_chapter
 from sop_pipeline.pipeline import Pipeline
 from sop_pipeline.providers import get_provider
 from sop_pipeline.rag import Corpus
+from sop_pipeline.runlog import load_run_record, load_run_records
 
 ROOT = Path(__file__).resolve().parent
 
@@ -37,6 +48,7 @@ CHECKPOINT_DIR = os.environ.get("SOP_CHECKPOINT_DIR", str(ROOT / "checkpoints"))
 CORPUS_DIR = os.environ.get("SOP_CORPUS_DIR", str(ROOT / "rag_corpus"))
 SCHEMA_PATH = os.environ.get("SOP_SCHEMA_PATH",
                              str(ROOT / "schema" / "sop_chapter.schema.json"))
+RUNS_DIR = os.environ.get("SOP_RUNS_DIR", str(ROOT / "runs"))
 
 app = Flask(__name__, template_folder=str(ROOT / "templates"))
 
@@ -44,7 +56,8 @@ app = Flask(__name__, template_folder=str(ROOT / "templates"))
 def make_pipeline(provider: str = "mock") -> Pipeline:
     return Pipeline(
         manual_dir=MANUAL_DIR, out_dir=OUT_DIR, checkpoint_dir=CHECKPOINT_DIR,
-        corpus_dir=CORPUS_DIR, schema_path=SCHEMA_PATH, provider_name=provider)
+        corpus_dir=CORPUS_DIR, schema_path=SCHEMA_PATH, provider_name=provider,
+        runs_dir=RUNS_DIR)
 
 
 def _read_json(path: Path):
@@ -130,13 +143,21 @@ def evidence(chapter_id: str):
     parsed = parse_chapter(ingest_chapter(MANUAL_DIR, entries[chapter_id]))
     agent = GenerateAgent(corpus, get_provider("mock"), run_id="web")
     retrieval = agent.retrieve_evidence(parsed)
+    # Enrich each evidence entry with title + date from the corpus so the
+    # UI can show full provenance (source, provision, URL, date).
+    enriched = []
+    for entry in retrieval["evidence"]:
+        doc = corpus.by_id.get(entry["source_id"])
+        enriched.append({**entry,
+                         "title": doc.title if doc else entry["source_id"],
+                         "date": doc.date if doc else ""})
     return jsonify({
         "chapter_id": chapter_id,
         "query": retrieval["query"],
         "abstained": retrieval["abstained"],
         "retrieved_count": retrieval["retrieved_count"],
         "quarantined": retrieval["quarantined"],
-        "evidence": retrieval["evidence"],
+        "evidence": enriched,
     })
 
 
@@ -146,6 +167,76 @@ def publication():
     if data is None:
         return jsonify({"error": "no publication result yet; run the pipeline first"}), 404
     return jsonify(data)
+
+
+@app.get("/api/runs")
+def runs():
+    records = load_run_records(RUNS_DIR)
+    return jsonify({"runs": list(reversed(records)),
+                    "count": len(records)})
+
+
+@app.get("/api/runs/<run_id>")
+def one_run(run_id: str):
+    record = load_run_record(RUNS_DIR, run_id)
+    if record is None:
+        return jsonify({"error": f"no run record {run_id!r}"}), 404
+    return jsonify(record)
+
+
+@app.get("/api/metrics")
+def metrics():
+    records = load_run_records(RUNS_DIR)
+    return jsonify(summarize(records))
+
+
+@app.get("/api/compare")
+def compare():
+    run_a = request.args.get("run_a", "")
+    run_b = request.args.get("run_b", "")
+    if not run_a or not run_b:
+        return jsonify({"error": "need ?run_a=<id>&run_b=<id>"}), 400
+    rec_a = load_run_record(RUNS_DIR, run_a)
+    rec_b = load_run_record(RUNS_DIR, run_b)
+    if rec_a is None:
+        return jsonify({"error": f"no run record {run_a!r}"}), 404
+    if rec_b is None:
+        return jsonify({"error": f"no run record {run_b!r}"}), 404
+    return jsonify(compare_runs(rec_a, rec_b))
+
+
+@app.get("/api/faults")
+def faults():
+    return jsonify({"faults": FAULTS})
+
+
+@app.post("/api/fault")
+def fault():
+    body = request.get_json(silent=True) or {}
+    fault_id = str(body.get("fault_id", ""))
+    result = run_fault(fault_id, ROOT)
+    status = 200 if fault_id in {f["id"] for f in FAULTS} else 400
+    return jsonify(result), status
+
+
+@app.get("/api/download/chapter/<chapter_id>")
+def download_chapter(chapter_id: str):
+    path = Path(OUT_DIR) / f"{chapter_id}.json"
+    if not path.is_file():
+        return jsonify({"error": f"no generated JSON for {chapter_id}"}), 404
+    return send_file(path, as_attachment=True,
+                     download_name=f"{chapter_id}.json",
+                     mimetype="application/json")
+
+
+@app.get("/api/download/report")
+def download_report():
+    path = Path(OUT_DIR) / "run_report.json"
+    if not path.is_file():
+        return jsonify({"error": "no run report yet; run the pipeline first"}), 404
+    return send_file(path, as_attachment=True,
+                     download_name="run_report.json",
+                     mimetype="application/json")
 
 
 if __name__ == "__main__":

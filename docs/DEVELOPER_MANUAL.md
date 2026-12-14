@@ -46,7 +46,7 @@ Module map (`src/sop_pipeline/`):
 
 | Module | Responsibility |
 |---|---|
-| `config.py` | Constants: exit codes, rubric weights, token budget, required static sources, placeholder/injection patterns, disclaimer |
+| `config.py` | Constants: exit codes, rubric weights, token budget, required static sources, placeholder/injection patterns, disclaimer; `PROMPT_VERSION` |
 | `errors.py` | Typed errors (bad input, ingest, generation, provider, provider-timeout, provider-config) |
 | `ingest.py` | Manifest loading, pypdf page-by-page extraction, SHA-256 |
 | `parse.py` | Chapter heading, sections, steps, placeholders, CH-01 rule order |
@@ -57,7 +57,11 @@ Module map (`src/sop_pipeline/`):
 | `audit.py` | AuditAgent: 8 validators, cross-chapter sequencing check, static-source check |
 | `scoring.py` | 9-parameter rubric (total 100), anchors, publication gate |
 | `checkpoint.py` | CheckpointStore: state machine, hashes, stale detection, idempotency |
-| `pipeline.py` | Orchestrator: per-chapter stages, fault isolation, run report |
+| `pipeline.py` | Orchestrator: per-chapter stages, fault isolation, run report; appends a run record to `runs/` after every run |
+| `runlog.py` | Run records: build/save/load, unique-prefix lookup, field-path extraction from audit errors, stage inference |
+| `metrics.py` | Section 3D aggregation over `runs/`: by chapter/field/prompt/model/stage, repairs, source versions, publication rate, time-to-publish; run comparison |
+| `validate.py` | Manual validation: manifest loads, PDFs exist/readable, page counts sane, titles/ids/hashes match, schema parses |
+| `faults.py` | Live fault-injection demo: the 13 §2.1 scenarios as runnable functions returning expected/actual/passed |
 | `cli.py` | argparse CLI, exit codes, human-readable summary |
 
 ## 2. Agent / component roles
@@ -95,6 +99,9 @@ exactly this order.
 build_manual.py          manual/*.pdf + MANIFEST.json + schema appendix
        │
        ▼
+python -m sop_pipeline --mode validate        (20 checks, exit 0 on pass)
+       │
+       ▼
 python -m sop_pipeline --mode both
        │
        ├─ for each chapter (in manifest order):
@@ -102,12 +109,33 @@ python -m sop_pipeline --mode both
        │    → audit → score → write out/CH-0X.audit.json → checkpoint
        │
        ├─ publication gate (all pass AND aggregate ≥ 70)
-       └─ run_report.json + publication.json + exit code
+       ├─ run_report.json + publication.json + exit code
+       └─ runs/<run-id>.json (timestamped record for metrics / compare)
 ```
 
 Regeneration/re-audit: `--chapter CH-0X --force` regenerates and
 re-audits one chapter; `--resume` skips terminal chapters; `--force`
 redoes everything. See §7 for the checkpoint design.
+
+Run records and Section 3D metrics: `pipeline.py` calls
+`runlog.build_run_record(report, ...)` after writing `run_report.json`
+and saves it under `runs_dir` (default `out/`'s parent / `runs`, i.e.
+`runs/` in the project root; overridable with `--runs-dir`). Recording
+is best-effort — a failure to write the record is caught and never
+breaks the run. A record holds: `run_id` (12 hex chars from
+`uuid4`), `timestamp`, `mode`, `provider`, `provider_model`,
+`prompt_version`, per-chapter `{status, score, errors, repair_attempt,
+repair_outcome, stage}`, `publication`, `source_versions` (corpus file →
+version), `duration_seconds`, and `chapter_ids`. `metrics.summarize`
+aggregates a list of records into the Section 3D groups; `metrics.
+compare_runs` diffs two records per chapter. Repair attempts are
+counted only for targeted runs (`--chapter CH-0X`): a full `--force`
+rerun is not a repair, so it must not inflate the repair statistics.
+`runlog.extract_field_path` maps an audit error string to the schema
+field it concerns (or a check category such as `placeholder`,
+`evidence`, `schema`, `static_sources`) by matching the error's field
+name or its check prefix — this is what the "by field path" metric
+groups on.
 
 ## 5. Rubric (1E) — parameter-level, weights total 100
 
@@ -149,10 +177,24 @@ python -m sop_pipeline --mode generate|audit|both [flags]
   --force             ignore checkpoints and redo everything
   --provider mock|openai   LLM provider (default: mock)
   --top-k N           RAG results per chapter (default: 5)
+  --runs-dir DIR      run-history folder (default: <out-parent>/runs)
+  --run-a ID          first run for --mode compare (full id or unique prefix)
+  --run-b ID          second run for --mode compare
+  --fault-id NN       scenario for --mode fault (01–13)
+
+python -m sop_pipeline --mode validate    check manual/ + schema, exit 0 on pass
+python -m sop_pipeline --mode metrics     Section 3D summary over runs/
+python -m sop_pipeline --mode compare --run-a <id> --run-b <id>
+python -m sop_pipeline --mode faults      list the 13 fault scenarios
+python -m sop_pipeline --mode fault --fault-id 05   run one scenario live
 ```
 
-Exit codes: 0 success/publication allowed · 1 bad input · 2 audit
-hard-fail/publication blocked · 3 provider error. Precedence:
+`--mode validate` runs 20 checks and exits 0 only when all pass.
+`--mode metrics` exits 1 when `runs/` holds no records.
+`--mode compare` exits 1 on an unknown run id and 2 when the runs
+differ in publication outcome (a change worth noticing in CI).
+`--mode fault` exits 0 when the fault was detected as designed, 2 when
+it was not. Precedence:
 `--chapter` narrows the chapter set; `--resume` and `--force` are
 mutually exclusive in effect (`--force` wins — it ignores checkpoints);
 a bad `--chapter` id fails before any work starts.
@@ -448,17 +490,87 @@ See §11.
 - **Rationale:** the assessment's resume story is per-chapter; files
   match that granularity and keep the project dependency-free.
 
+### ADR-8. Run history as one JSON file per run, not a database
+
+- **Decision:** every pipeline run appends one JSON record to `runs/`,
+  the same file-per-record pattern as the checkpoints (ADR-7).
+- **Alternatives:** SQLite; append to a single JSONL log; no run
+  history at all (Section 3D as prose only).
+- **Trade-off:** records are plain files an operator can read, grep and
+  delete, and `metrics`/`compare` are pure functions over a list of
+  dicts — but there is no query language and a very large history would
+  need pruning (not a problem at assessment scale).
+- **Rationale:** Section 3D asks for metrics "across 100 SOP runs" —
+  prose cannot answer that; a database would add a dependency and a
+  schema for data that is only ever read in full. Files match the
+  project's dependency-free, inspectable style.
+
+### ADR-9. The fault demo reuses the test scenarios, not a parallel implementation
+
+- **Decision:** `faults.py` runs the same fault code paths as
+  `tests/test_faults.py` (same provider fault, same audit calls, same
+  pipeline run in a temp folder) and reports expected/actual/passed.
+- **Alternatives:** a separate demo implementation; demo only in the
+  web UI with hard-coded outcomes.
+- **Trade-off:** the demo cannot show a fault the tests do not cover —
+  but it can never drift from what the tests prove, and a scenario that
+  passes in the demo is guaranteed to pass in the suite.
+- **Rationale:** a demo that says PASS while the test says FAIL would
+  be worse than no demo. One implementation, two front-ends (CLI and
+  web UI).
+
 ## 12. Testing
 
-`python -m unittest discover -s tests` — 63 tests, all offline:
+`python -m unittest discover -s tests` — 106 tests, all offline:
 ingest/parse, RAG, generation/audit, scoring, checkpoints, CLI, web UI,
-and all 13 fault-injection scenarios (`tests/test_faults.py`). See the
-README for the list. Run the suite before any commit.
+and all 13 fault-injection scenarios (`tests/test_faults.py`). New in
+this upgrade: `tests/test_metrics.py` (run records, Section 3D
+aggregation, compare, synthetic run records), `tests/test_validate.py`
+(valid manual + broken-manifest variants), `tests/test_fault_demo.py`
+(the 13 scenarios through `sop_pipeline.faults`), and
+`tests/test_web_upgrades.py` (new API routes, downloads, evidence
+provenance). Tests that run the pipeline or the web app use temp
+folders (and `SOP_RUNS_DIR` in `tests/test_web.py`) so the suite never
+writes into the project's `runs/` directory. See the README for the
+list. Run the suite before any commit.
 
 ## 13. Web UI
 
 `app.py` (Flask) wraps the same `Pipeline` class as the CLI. Routes:
 `/` (dashboard), `/api/status`, `/api/run` (POST), `/api/chapter/<id>`,
-`/api/evidence/<id>`, `/api/publication`. Paths come from `SOP_*` env
-vars so tests can point the app at temp folders. Deploy: `render.yaml`
-(Render free tier) + `Procfile` (gunicorn).
+`/api/evidence/<id>`, `/api/publication`, plus the upgrade routes:
+`/api/runs`, `/api/runs/<id>`, `/api/metrics`, `/api/compare`,
+`/api/faults`, `/api/fault` (POST), `/api/download/chapter/<id>`,
+`/api/download/report`. Paths come from `SOP_*` env vars
+(`SOP_RUNS_DIR` included) so tests can point the app at temp folders.
+The dashboard template renders rubric score bars per parameter, evidence
+with provenance (title, provision, URL, date — enriched from the corpus
+front-matter in `app.py`), the 13-button fault demo, run history with
+metrics/compare, and download buttons. Deploy: `render.yaml` (Render
+free tier) + `Procfile` (gunicorn).
+
+## 14. Manual validation design (`validate.py`)
+
+`validate_manual(manual_dir, schema_path)` returns
+`{"ok": bool, "checks": [{"name": str, "ok": bool, "detail": str}]}` —
+20 checks for the current manual (manifest loads, chapters listed,
+schema appendix listed, schema file exists + parses + declares the
+required fields, and per chapter: PDF exists, PDF readable, page count
+sane (1–20), printed id/title match the manifest, manifest hash
+matches). It reads the printed chapter heading from page 1 with pypdf,
+the same way `ingest` does, so a title mismatch that would break
+generation is caught before generation starts. The CLI prints
+`Manual validation: N/M checks passed` and exits 0 only when all pass.
+
+## 15. CI and submission helper
+
+`.github/workflows/ci.yml` (runs on push to any branch): checkout,
+set up Python 3.12, install pinned requirements, rebuild the manual,
+run the full test suite, run the full mock pipeline, run
+`--mode validate`, and fail the build unless `publication.json` says
+`publishable: true` — checked with a small Python snippet, not by
+parsing text output. `scripts/make_submission_zip.sh` zips the repo
+(excluding `.venv`, `out/`, `checkpoints/`, `runs/`, `.git`,
+`__pycache__`), prints the full commit SHA when run inside a git
+checkout (otherwise the repo commits page), and prints the GitHub
+archive URL for form field 2.3.

@@ -10,19 +10,28 @@ this pipeline can produce and continue from.
 from __future__ import annotations
 
 import json
+import sys
+import time
 import uuid
 from pathlib import Path
 
 from . import __version__
 from .audit import AuditAgent, check_static_sources
 from .checkpoint import CheckpointStore, hash_json
-from .config import EXIT_AUDIT_FAIL, EXIT_OK, EXIT_PROVIDER_ERROR
+from .config import (
+    EXIT_AUDIT_FAIL,
+    EXIT_OK,
+    EXIT_PROVIDER_ERROR,
+    MANUAL_VERSION,
+    PROMPT_VERSION,
+)
 from .errors import GenerationError, IngestError, ProviderError
 from .generate import GenerateAgent
 from .ingest import ingest_chapter, list_chapters
 from .parse import parse_chapter
 from .providers import get_provider
 from .rag import Corpus
+from .runlog import build_run_record, now_iso, save_run_record
 from .schema import load_schema
 from .scoring import publication_gate, score_chapter
 
@@ -31,7 +40,8 @@ class Pipeline:
     def __init__(self, manual_dir: str | Path, out_dir: str | Path,
                  checkpoint_dir: str | Path, corpus_dir: str | Path,
                  schema_path: str | Path, provider_name: str = "mock",
-                 provider_fault: str | None = None, top_k: int = 5):
+                 provider_fault: str | None = None, top_k: int = 5,
+                 runs_dir: str | Path | None = None):
         self.manual_dir = Path(manual_dir)
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -40,6 +50,11 @@ class Pipeline:
         self.schema = load_schema(schema_path)
         self.provider = get_provider(provider_name, fault=provider_fault)
         self.top_k = top_k
+        # Run history lives next to the outputs by default (runs/ beside
+        # out/); tests point out_dir at a temp folder, so their records
+        # land in the temp folder too and never pollute the repo.
+        self.runs_dir = (Path(runs_dir) if runs_dir is not None
+                         else self.out_dir.parent / "runs")
         self.audit_agent = AuditAgent(self.schema, self.corpus)
         self.run_id = uuid.uuid4().hex[:12]
 
@@ -83,6 +98,9 @@ class Pipeline:
     def run(self, mode: str = "both", chapter_filter: str | None = None,
             resume: bool = False, force: bool = False) -> dict:
         """Run the pipeline. Returns the run report (also written to disk)."""
+        started_at = now_iso()
+        started_mono = time.monotonic()
+        chapter_durations: dict[str, float] = {}
         entries = list_chapters(self.manual_dir)
         if chapter_filter:
             entries = [e for e in entries if e["chapter_id"] == chapter_filter]
@@ -104,6 +122,7 @@ class Pipeline:
 
         for entry in entries:
             cid = entry["chapter_id"]
+            chapter_start = time.monotonic()
             record: dict[str, object] = {"chapter_id": cid, "state": "NOT_STARTED"}
             chapters[cid] = record
             try:
@@ -112,6 +131,7 @@ class Pipeline:
                 record.update(state="FAILED", error=str(exc))
                 self.checkpoints.save(cid, "FAILED", "", run_id=self.run_id,
                                       audit_errors=[str(exc)])
+                chapter_durations[cid] = time.monotonic() - chapter_start
                 continue
             input_hash = ingested["input_sha256"]
 
@@ -129,6 +149,7 @@ class Pipeline:
                     record["audit"] = saved["audit"]
                     record["score"] = saved["score"]
                     record["state"] = "PASSED" if saved["audit"]["passed"] else "FAILED"
+                chapter_durations[cid] = time.monotonic() - chapter_start
                 continue
 
             do_generate = mode in ("generate", "both")
@@ -146,12 +167,14 @@ class Pipeline:
                     self.checkpoints.save(cid, "SKIPPED", input_hash,
                                           run_id=self.run_id,
                                           audit_errors=[f"provider error: {exc}"])
+                    chapter_durations[cid] = time.monotonic() - chapter_start
                     continue
                 except (GenerationError, IngestError) as exc:
                     record.update(state="FAILED", error=str(exc))
                     self.checkpoints.save(cid, "FAILED", input_hash,
                                           run_id=self.run_id,
                                           audit_errors=[str(exc)])
+                    chapter_durations[cid] = time.monotonic() - chapter_start
                     continue
 
             if do_audit:
@@ -160,6 +183,7 @@ class Pipeline:
                     if not chapter_path.is_file():
                         record.update(state="SKIPPED",
                                       error="no generated chapter JSON to audit")
+                        chapter_durations[cid] = time.monotonic() - chapter_start
                         continue
                     record["chapter"] = json.loads(chapter_path.read_text())
                     if "input_sha256" not in record:
@@ -169,6 +193,7 @@ class Pipeline:
                     record.get("input_sha256", input_hash))
                 record.update(result)
                 record["state"] = "PASSED" if result["audit"]["passed"] else "FAILED"
+            chapter_durations[cid] = time.monotonic() - chapter_start
 
         scores = [c["score"] for c in chapters.values() if "score" in c]
         gate = publication_gate(scores)
@@ -199,4 +224,25 @@ class Pipeline:
             encoding="utf-8")
         (self.out_dir / "publication.json").write_text(
             json.dumps(gate, indent=2, sort_keys=True), encoding="utf-8")
+        # Run history (Section 3D): one timestamped record per run in
+        # runs/<run_id>.json. Recording must never break a run, so failures
+        # here are reported on stderr and swallowed.
+        try:
+            finished_at = now_iso()
+            # A repair attempt is a TARGETED run (--chapter CH-0X): one
+            # chapter regenerated and re-audited on purpose. A full --force
+            # rerun regenerates everything and is not a repair attempt.
+            repair_chapters = {chapter_filter} if chapter_filter else set()
+            source_versions = {doc.id: doc.version for doc in self.corpus.docs}
+            record_path = self.runs_dir / f"{self.run_id}.json"
+            run_record = build_run_record(
+                report, started_at, finished_at,
+                time.monotonic() - started_mono, chapter_durations,
+                repair_chapters, source_versions,
+                PROMPT_VERSION, MANUAL_VERSION)
+            save_run_record(self.runs_dir, run_record)
+            report["run_record"] = str(record_path)
+        except Exception as exc:  # noqa: BLE001 - recording is best-effort
+            print(f"warning: could not save run record: {exc}",
+                  file=sys.stderr)
         return report

@@ -76,6 +76,29 @@ class TestCli(unittest.TestCase):
             report = json.loads((Path(tmp) / "out" / "run_report.json").read_text())
             self.assertTrue(report["publication"]["publishable"])
 
+    def test_faults_mode_lists_13(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(run_cli(tmp, "--mode", "faults"), 0)
+
+    def test_fault_mode_live_retrieval_scenario(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                run_cli(tmp, "--mode", "fault", "--fault-id", "05"), 0)
+
+    def test_fault_mode_live_timeout_scenario(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                run_cli(tmp, "--mode", "fault", "--fault-id", "08"), 0)
+
+    def test_fault_mode_unknown_id_exit_1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                run_cli(tmp, "--mode", "fault", "--fault-id", "99"), 1)
+
+    def test_fault_mode_missing_id_exit_1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(run_cli(tmp, "--mode", "fault"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

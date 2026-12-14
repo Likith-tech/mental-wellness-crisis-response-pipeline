@@ -13,6 +13,10 @@ DEFAULT_CHECKPOINT_DIR = "checkpoints"
 DEFAULT_CORPUS_DIR = "rag_corpus"
 DEFAULT_SCHEMA_PATH = "schema/sop_chapter.schema.json"
 MANUAL_VERSION = "1.0.0"
+# Prompt template version: bump this whenever the prompt construction in
+# generate.py changes (query building, budgeting, truncation). Recorded in
+# every run record so metrics can group failures by prompt version.
+PROMPT_VERSION = "1.0.0"
 
 # --- exit codes ------------------------------------------------------------
 EXIT_OK = 0                 # run completed; publication allowed (or audit clean)

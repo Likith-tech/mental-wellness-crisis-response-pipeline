@@ -66,8 +66,101 @@ blocked; `3` = provider error (run incomplete).
 - `out/run_report.json` — the whole run: every chapter's state, scores,
   publication decision.
 - `out/publication.json` — the publication decision alone.
-- `checkpoints/CH-01.json` … — per-chapter checkpoints (state + hashes).
-  You do not need to edit these; the pipeline reads and writes them.
+- `runs/<run-id>.json` — one timestamped record per run (when it ran,
+  mode, provider, prompt version, per-chapter scores and statuses,
+  repair attempts, source versions). These power the metrics and
+  compare commands below; they are gitignored and accumulate over time.
+
+## Validate the manual before generating
+
+Before a run, check that the manual on disk is complete and consistent
+— every PDF listed in `MANIFEST.json` exists, page counts are sane,
+chapter numbers/titles match the manifest, file hashes match, and the
+schema parses:
+
+```bash
+python -m sop_pipeline --mode validate
+```
+
+Expected output: `Manual validation: 20/20 checks passed` and exit code
+0. If a check fails, the output names it (for example
+`CH-02: PDF exists — FAIL (file missing: CH-02-identification-and-triage.pdf)`).
+Fix the manual (usually by rebuilding it with
+`python scripts/build_manual.py`) and re-run validate before generating.
+
+## Metrics across runs (Section 3D)
+
+Every run appends a record to `runs/`. The metrics command reads them
+all and prints the failure analysis the assessment asks for in Section 3D:
+
+```bash
+python -m sop_pipeline --mode metrics
+```
+
+It prints, in order:
+
+- **Runs analysed** and **publication rate** (how many of the recorded
+  runs were publishable).
+- **Failure frequency by chapter** — failed / total runs, average score,
+  repairs attempted and fixed, per chapter.
+- **Failure frequency by field path** — which schema field or check
+  category the failures came from (for example `placeholder`,
+  `evidence`, `objective`).
+- **Failure frequency by prompt version** — failures grouped by the
+  prompt version that produced them (`PROMPT_VERSION` in the config).
+- **Failure frequency by model/provider** — failures grouped by provider
+  and model (for example `mock (mock-deterministic-v1)`).
+- **Failure frequency by stage** — where the failure happened: `ingest`,
+  `generate`, `audit`, or `publish`.
+- **Repair attempts and outcomes** — how many targeted repairs were
+  attempted and how many fixed the chapter.
+- **Source versions used** — every corpus file + its version, across runs.
+- **Time to publish** — from the first recorded run to the first
+  publishable run, in seconds, and how many runs that took.
+
+Use it after a batch of runs to answer "what keeps failing, and where?"
+— by chapter, by field, by prompt version, by provider, by stage. A
+chapter that fails only under one prompt version points at the prompt;
+a field that fails across all versions points at the source data.
+
+## Compare two runs
+
+To see what changed between two recorded runs — for example before and
+after a fix — compare them by run id (the 12-hex-character id printed
+at the start of every run, or listed by `--mode metrics`'s history):
+
+```bash
+python -m sop_pipeline --mode compare --run-a <first-run-id> --run-b <second-run-id>
+```
+
+It prints the publication decision for each run, the aggregate-score
+delta, and one line per chapter with its status and score in both runs
+and the delta — with `<-- STATUS CHANGE` marked when a chapter moved
+(for example `GENERATED -> PASSED`). Chapters absent from a run are
+shown as `not in run` (targeted runs only touch one chapter).
+Run ids can be given by unique prefix; an unknown id exits 1 with a
+clear error.
+
+## Fault-injection demo (all 13 scenarios)
+
+The 13 fault scenarios from the assessment (§2.1) are runnable live,
+not just as tests. List them:
+
+```bash
+python -m sop_pipeline --mode faults
+```
+
+Run one, for example the provider-timeout scenario:
+
+```bash
+python -m sop_pipeline --mode fault --fault-id 08
+```
+
+The output shows what the fault does, what the system *should* do
+(`expected`), what actually happened (`actual`), and `PASS` or `FAIL`
+— PASS means the fault was detected and handled as designed, not that
+the fault "succeeded". Each scenario runs in a temporary folder, so it
+never touches your real `out/`, `checkpoints/` or `runs/`.
 
 ## Resume after an interruption
 
@@ -115,6 +208,23 @@ python app.py
 Open http://127.0.0.1:5000. The page lets you run the pipeline, see the
 chapter table and publication status, open a chapter's JSON, and view one
 chapter's RAG evidence. It runs the same pipeline as the command line.
+
+The upgraded page also shows, for the chapter you select:
+
+- **Rubric scores** — a bar per rubric parameter (weights sum to 100),
+  so you can see at a glance which parameter lost points.
+- **Evidence with provenance** — each evidence entry lists its source,
+  provision/section, URL and date, so a claim can be checked back to its
+  source without opening the corpus.
+- **Fault-injection demo** — 13 buttons, one per scenario. Click one and
+  it runs live; the result shows PASS/FAIL plus what was expected and
+  what actually happened.
+- **Run history** — every recorded run with its publication status and
+  aggregate score; pick two runs and compare them, or view the metrics
+  summary (publication rate, failures by chapter/field/prompt/provider/
+  stage, repairs, time-to-publish).
+- **Download buttons** — download any chapter's JSON, or the latest run
+  report, as a file.
 
 ## When something goes wrong
 
